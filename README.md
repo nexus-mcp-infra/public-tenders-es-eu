@@ -109,7 +109,34 @@ gcloud run services update public-tenders-es-eu --region us-central1 --project n
 ## Quality gate (2026-08-23, from design not retroactive)
 
 Same 2-agent process as candidates #3/#4/#6/#8/#9/#13 (security lens; functional+quality+buyer-experience
-lens) -- results filled in below once run.
+lens), run before the first deploy. Real findings, all fixed before going live:
+
+- **Security (2 findings):** the free MCP tool path (`search_public_tenders`) skipped the paid REST route's
+  input validation entirely -- an unvalidated `country` reached the TED query string unescaped, letting a
+  free/repeatable caller append arbitrary query clauses (e.g. override the country filter or the trailing
+  `SORT BY`). Fixed by routing both paths through the same `_validate_country_code`/`_validate_keyword`/
+  `_validate_cpv_prefix` functions. Separately, the `keyword` escaping in `_build_ted_query` only escaped `"`,
+  not `\` -- a keyword ending in an odd number of backslashes could swallow the closing quote and the
+  trailing `SORT BY` clause as literal phrase text. Fixed by escaping backslashes first.
+- **Functional/buyer-experience (3 findings):** (1) `total-value` was unconditionally labeled `_eur` --
+  verified live against real Polish notices that `total-value-cur` is a real, populated field and can be
+  `PLN` (or other non-EUR currencies), so `total_value_eur` was actively wrong for non-eurozone results.
+  Fixed: separate `total_value` + `total_value_currency` fields. (2) The CPV-prefix over-fetch headroom
+  (`limit * 3`) was capped by the same constant as the public `limit` cap, so at `limit=50` (the max a buyer
+  can request) `min(50, 150)` collapsed to `50` -- no actual over-fetch happened exactly when headroom
+  mattered most. Fixed with an independent `_TED_FETCH_CAP` (150). (3) `total_matching_notices` was TED's
+  pre-CPV-filter total, presented alongside a much smaller post-filter `count` -- read as "N total match your
+  filter" when N never accounted for `cpv_prefix` at all. Fixed: nulled out (with an explanatory note) when
+  `cpv_prefix` is set. An unused `Literal` import was also removed.
+- Checked and confirmed clean (no repeat of prior candidates' bug classes): no SSRF surface (only the
+  hardcoded TED endpoint and env-configured Supabase are ever fetched), no self-payment-as-`payTo` bug,
+  payment-before-answer fairness properly disclosed in 3 places, cache-key bucketing correctly isolates
+  different `days_back`/`limit` combinations, `buyer_name` collapsing handles every language-fallback branch
+  consistently, and error responses (502/504) clearly disclose "still charged."
+- Verified end-to-end against real production data before AND after fixes: a real live query
+  (`country=ESP, keyword=videovigilancia`) returned real matching notices, a repeat call within the cache TTL
+  correctly returned `cache_hit: true`, and a real x402 payment (`$0.01`) settled on-chain with a matching
+  `revenue_events` row.
 
 ## Measurement (candidate #16, 7-day window)
 

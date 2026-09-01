@@ -589,12 +589,12 @@ class SearchTendersRequest(BaseModel):
 async def search_public_tenders_endpoint(payload: SearchTendersRequest) -> dict:
     """Normalized search over public-sector tenders in TED (EU official
     procurement notices, covers Spain + rest of EU). Payment (x402, $0.01)
-    settles BEFORE this handler runs, at the ASGI middleware layer ahead of
-    request validation -- a call is charged even if it 422s, 502s, or 504s
-    (a TED upstream failure or an invalid request is still a charged,
-    answered call attempt, same convention as every other paid asset in
-    this codebase). Results may come from a 1-hour cache (`cache_hit: true`)
-    -- see README "State (db_constraint exception)"."""
+    only settles after a successful (<400) response -- corrected 2026-09-01,
+    see main NEXUS repo CLAUDE.md SS8: x402's PaymentMiddlewareASGI only
+    settles after the handler returns a <400 response, verified empirically.
+    A 422 (invalid request), 502, or 504 (TED upstream failure) is NOT
+    charged. Results may come from a 1-hour cache (`cache_hit: true`) -- see
+    README "State (db_constraint exception)"."""
     country_norm = None if (not payload.country or payload.country == "ALL") else payload.country
     return await _search_tenders_core(
         country_norm, payload.keyword, payload.cpv_prefix, payload.days_back, payload.limit,
@@ -658,9 +658,10 @@ async def agent_card() -> dict:
             "protocol_note": (
                 "This service implements the Model Context Protocol (MCP) at /mcp, not A2A's own task "
                 f"methods. POST /search-public-tenders is charged {_X402_PRICE} via x402 (Base Sepolia "
-                "TESTNET, not real funds); the MCP tool is currently free -- see README. Payment settles "
-                "BEFORE this handler runs: a call is charged even on a 422/502/504. Underlying data is "
-                "TED (api.ted.europa.eu), the EU's own free public procurement platform -- no exclusive "
+                "TESTNET, not real funds); the MCP tool is currently free -- see README. Payment only "
+                "settles after a successful (<400) response: a call that returns 422 (invalid request), "
+                "502, or 504 (TED upstream failure) is NOT charged. Underlying data is TED "
+                "(api.ted.europa.eu), the EU's own free public procurement platform -- no exclusive "
                 "access. Results may be served from a short-lived cache, see README."
             ),
         },
