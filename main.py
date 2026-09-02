@@ -495,7 +495,14 @@ async def _nexus_traffic_log(request, call_next):
 #     (skills/x402-payments). $0.01: packaging a free public data source,
 #     same tier as new-x402-listings-feed, not agent-verification-api's
 #     $0.35 signal tier (no paid external spend here either). ---
-_X402_EVM_ADDRESS = os.getenv("X402_WALLET_ADDRESS", "0xYOUR_WALLET_ADDRESS_HERE")
+# --- PATCH x402_payto_env_standardize (2026-09) --- payTo (Wallet A) env
+# var renamed X402_WALLET_ADDRESS -> NEXUS_X402_PAYTO_ADDRESS, same name
+# already used by similarity-search-api's mainnet cutover (see
+# similarity-search-api-sdk/patch_x402_mainnet_cdp_payto_env.py, applied).
+# Read via os.environ[...] (no default) so an unset/placeholder wallet
+# fails the boot instead of silently issuing 402 challenges that can never
+# settle -- deliberate crash-at-boot, same reasoning as the mainnet patch.
+_X402_EVM_ADDRESS = os.environ["NEXUS_X402_PAYTO_ADDRESS"]
 _X402_NETWORK: Network = "eip155:84532"  # Base Sepolia testnet
 _X402_PRICE = os.getenv("X402_PRICE", "$0.01")
 
@@ -507,20 +514,6 @@ if not _X402_PRICE or not _X402_PRICE.startswith("$"):
         file=sys.stderr,
     )
     _X402_PRICE = "$0.01"
-
-_looks_like_evm_address = (
-    _X402_EVM_ADDRESS.startswith("0x")
-    and len(_X402_EVM_ADDRESS) == 42
-    and all(c in "0123456789abcdefABCDEF" for c in _X402_EVM_ADDRESS[2:])
-)
-if not _looks_like_evm_address:
-    print(
-        f"[WARN] X402_WALLET_ADDRESS ({_X402_EVM_ADDRESS!r}) doesn't look like a "
-        "real EVM address (expected '0x' + 40 hex chars). The server will still "
-        "boot and issue 402 challenges, but payments will have nowhere real to "
-        "settle. See README.md.",
-        file=sys.stderr,
-    )
 
 _x402_facilitator = HTTPFacilitatorClient(FacilitatorConfig(url="https://x402.org/facilitator"))
 _x402_server = x402ResourceServer(_x402_facilitator)
@@ -578,23 +571,29 @@ class SearchTendersRequest(BaseModel):
         return _validate_country_code(v)
 
 
+# --- PATCH x402_settle_claim_correction (2026-09) --- payment only settles
+# after a <400 response (x402's PaymentMiddlewareASGI verify->execute->
+# settle-only-on-2xx, same correction already applied to
+# document-conversion-api/x402-receipt-verifier -- see main NEXUS repo
+# CLAUDE.md SS8, "Corregido 2026-08-31").
 @app.post(
     "/search-public-tenders",
     responses={
-        422: {"description": "invalid request body (bad country code, out-of-range days_back/limit)"},
-        502: {"description": "TED upstream error -- still charged, see below"},
-        504: {"description": "TED upstream timeout -- still charged, see below"},
+        422: {"description": "invalid request body (bad country code, out-of-range days_back/limit) -- NOT charged"},
+        502: {"description": "TED upstream error -- NOT charged, see below"},
+        504: {"description": "TED upstream timeout -- NOT charged, see below"},
     },
 )
 async def search_public_tenders_endpoint(payload: SearchTendersRequest) -> dict:
     """Normalized search over public-sector tenders in TED (EU official
     procurement notices, covers Spain + rest of EU). Payment (x402, $0.01)
-    settles BEFORE this handler runs, at the ASGI middleware layer ahead of
-    request validation -- a call is charged even if it 422s, 502s, or 504s
-    (a TED upstream failure or an invalid request is still a charged,
-    answered call attempt, same convention as every other paid asset in
-    this codebase). Results may come from a 1-hour cache (`cache_hit: true`)
-    -- see README "State (db_constraint exception)"."""
+    only settles after a successful (<400) response: a 422 (bad request),
+    502 (TED upstream error), or 504 (TED upstream timeout) is NOT charged
+    -- x402's PaymentMiddlewareASGI verifies before the handler runs but
+    only calls settle() once it returns <400, verified empirically (see
+    main NEXUS repo CLAUDE.md SS8, corrected 2026-08-31). Results may come
+    from a 1-hour cache (`cache_hit: true`) -- see README "State
+    (db_constraint exception)"."""
     country_norm = None if (not payload.country or payload.country == "ALL") else payload.country
     return await _search_tenders_core(
         country_norm, payload.keyword, payload.cpv_prefix, payload.days_back, payload.limit,
@@ -658,10 +657,11 @@ async def agent_card() -> dict:
             "protocol_note": (
                 "This service implements the Model Context Protocol (MCP) at /mcp, not A2A's own task "
                 f"methods. POST /search-public-tenders is charged {_X402_PRICE} via x402 (Base Sepolia "
-                "TESTNET, not real funds); the MCP tool is currently free -- see README. Payment settles "
-                "BEFORE this handler runs: a call is charged even on a 422/502/504. Underlying data is "
-                "TED (api.ted.europa.eu), the EU's own free public procurement platform -- no exclusive "
-                "access. Results may be served from a short-lived cache, see README."
+                "TESTNET, not real funds); the MCP tool is currently free -- see README. Payment only "
+                "settles after a successful (<400) response: a call returning 422/502/504 is NOT "
+                "charged. Underlying data is TED (api.ted.europa.eu), the EU's own free public "
+                "procurement platform -- no exclusive access. Results may be served from a short-lived "
+                "cache, see README."
             ),
         },
     }
