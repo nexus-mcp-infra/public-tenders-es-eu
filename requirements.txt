@@ -5,3 +5,4 @@ pydantic==2.13.4
 python-dotenv==1.2.3
 uvicorn==0.52.4
 x402[evm,fastapi,mcp]==2.15.0
+cdp-sdk==1.47.1
