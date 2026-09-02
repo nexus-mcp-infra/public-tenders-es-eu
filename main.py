@@ -78,6 +78,10 @@ from x402.http.types import RouteConfig
 from x402.mechanisms.evm.exact import ExactEvmServerScheme
 from x402.schemas import Network
 from x402.server import x402ResourceServer
+# --- PATCH x402_mainnet_cdp_cutover (2026-09) --- CDP Facilitator instead of
+# x402.org, same pattern already applied to similarity-search-api's mainnet
+# cutover (similarity-search-api-sdk, commit 9f2faf3) and to "ws" (testnet).
+from cdp.x402 import create_facilitator_config as _nexus_cdp_create_facilitator_config
 
 _NEXUS_ASSET_NAME = "public-tenders-es-eu"
 
@@ -490,8 +494,9 @@ async def _nexus_traffic_log(request, call_next):
     return response
 
 
-# --- x402: pay-per-call in USDC, Base Sepolia testnet -- same wallet,
-#     facilitator and self-payment-bug fix as the sibling manual assets
+# --- x402: pay-per-call in USDC, Base mainnet (cut over 2026-09, see PATCH
+#     x402_mainnet_cdp_cutover below) -- same wallet, self-payment-bug fix
+#     as the sibling manual assets
 #     (skills/x402-payments). $0.01: packaging a free public data source,
 #     same tier as new-x402-listings-feed, not agent-verification-api's
 #     $0.35 signal tier (no paid external spend here either). ---
@@ -503,7 +508,7 @@ async def _nexus_traffic_log(request, call_next):
 # fails the boot instead of silently issuing 402 challenges that can never
 # settle -- deliberate crash-at-boot, same reasoning as the mainnet patch.
 _X402_EVM_ADDRESS = os.environ["NEXUS_X402_PAYTO_ADDRESS"]
-_X402_NETWORK: Network = "eip155:84532"  # Base Sepolia testnet
+_X402_NETWORK: Network = "eip155:8453"  # Base mainnet
 _X402_PRICE = os.getenv("X402_PRICE", "$0.01")
 
 if not _X402_PRICE or not _X402_PRICE.startswith("$"):
@@ -515,7 +520,12 @@ if not _X402_PRICE or not _X402_PRICE.startswith("$"):
     )
     _X402_PRICE = "$0.01"
 
-_x402_facilitator = HTTPFacilitatorClient(FacilitatorConfig(url="https://x402.org/facilitator"))
+# CDP Facilitator instead of x402.org -- create_facilitator_config() reads
+# CDP_API_KEY_ID/CDP_API_KEY_SECRET from the environment (must be set on
+# Cloud Run before this deploy; agreed to reuse the same ones already
+# working for ws/similarity-search-api -- confirm explicitly before writing
+# them, this patch does not touch Cloud Run env vars).
+_x402_facilitator = HTTPFacilitatorClient(_nexus_cdp_create_facilitator_config())
 _x402_server = x402ResourceServer(_x402_facilitator)
 _x402_server.register(_X402_NETWORK, ExactEvmServerScheme())
 
@@ -656,8 +666,8 @@ async def agent_card() -> dict:
         "metadata": {
             "protocol_note": (
                 "This service implements the Model Context Protocol (MCP) at /mcp, not A2A's own task "
-                f"methods. POST /search-public-tenders is charged {_X402_PRICE} via x402 (Base Sepolia "
-                "TESTNET, not real funds); the MCP tool is currently free -- see README. Payment only "
+                f"methods. POST /search-public-tenders is charged {_X402_PRICE} via x402 (Base mainnet, "
+                "real USDC funds); the MCP tool is currently free -- see README. Payment only "
                 "settles after a successful (<400) response: a call returning 422/502/504 is NOT "
                 "charged. Underlying data is TED (api.ted.europa.eu), the EU's own free public "
                 "procurement platform -- no exclusive access. Results may be served from a short-lived "
